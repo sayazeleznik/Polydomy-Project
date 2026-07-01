@@ -1,0 +1,1108 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.optimize import root_scalar
+
+"""
+Mathematical Model 
+2-D Torus
+Individual- & Colony-level strategy
+'Polydomous' Model
+   Can also run for monodomous colony using [(x,y)]
+Each colony/subnest has an independent u_e/c (do not 'see' each other)
+Exploitation competition between subnests and other colonies (ptilds), but no conflict (alpha = 0.0)
+   Framework to add conflict is in this document
+No. of ants in each colony/subnest (F_k) preassigned
+Each colony or subnest has its own foraging environment
+Algorithm goes iteratively, marking sites as 'bad' for each subnest and colony until all p ants > 0 for all subnests and colonies
+No lambda
+"""
+class COLONY:
+    """
+    Defines the 'world' that the ants share
+       2D torus, environmental parameters, no. of ants in each colony, etc.
+    """
+    def __init__(self, nest_coords, F, L, index=None):
+        """
+        args:
+            o, b, v, float, global parameters
+            nest_coords, list of tuples, nest_coords
+            F, int, total no. of ants
+            L, int, length of torus
+            index, int, colony index
+        returns:
+            d_matrix, list of square arrays, 1 array per nest [N, L+1]
+            T_matrix, list of square arrays, 1 array per nest [N, L+1]
+        """
+        
+        ## Global parameters, from paper
+        self.o = 0.1 ## sigma
+        self.b = 1.0
+        self.v = 2.5
+
+        ## Nest coordinates
+        self.nest_coords = nest_coords
+        self.F = F ## No. of ants in the colony
+        print("F is", self.F)
+        # self.F_k = [0, self.F, 0]
+        # print("F_k is",self.F_k)
+
+        self.L = L          ## torus size, (ex. if L=70, torus is from -35 to 35 in cartesian coordinates)
+        self.n = (L+1)**2   ## no. of foraging sites 
+        print("n is",self.n)
+        self.index = index  ## colony identifier
+
+        self.x_vals = np.arange(-L//2,L//2 + 1) ## global, x in cartesian coordinates
+        self.y_vals = np.arange(-L//2,L//2 + 1) ## global, y in cartesian coordinates
+
+        ## Creating the torus in cartesian coordinates
+        self.x_grid, self.y_grid = np.meshgrid(self.x_vals,self.y_vals)
+        self.x_flat = self.x_grid.flatten() 
+        self.y_flat = self.y_grid.flatten()
+
+        if len(nest_coords) == 1:
+            """
+            If the colony is monodomous [(x,y)]
+            The colony is one entity
+            """
+
+            self.x, self.y = nest_coords[0]
+
+            self.N = 1 ## No. of subnests
+            print("N is:", self.N)
+
+            self.x_dists = np.minimum(np.abs(self.x_flat - self.x), (L+1) - np.abs(self.x_flat - self.x))
+            self.y_dists = np.minimum(np.abs(self.y_flat - self.y), (L+1) - np.abs(self.y_flat - self.y))
+
+            self.d = np.sqrt(self.x_dists**2 + self.y_dists**2)
+            self.T = np.array(self.d, dtype=float) / self.v
+
+            self.d_matrix = self.d.reshape((L+1,L+1))
+            self.T_matrix = self.T.reshape((L+1,L+1))
+
+            # print("x_dists:",self.x_dists, type(self.x_dists), self.x_dists.shape)
+            # print("y_dists:",self.y_dists, type(self.y_dists), self.y_dists.shape)
+            # print("dists:", self.d, type(self.d), self.d.shape)
+        else:
+            """
+            If the colony is polydomous [(x,y), (x,y), ... ]
+            Each subnest is treated as its own entity
+            """
+
+            self.x = [i[0] for i in nest_coords] ## creates a list of the x-coords for the subnests
+            self.y = [i[1] for i in nest_coords] ## creates a list of the y-coords for the subnests
+
+            self.N = len(self.x) ## No. of subnests 
+            print("N is", self.N)
+
+            ## In this program, F_k (no. of ants in each subnest) is preassigned
+            self.F_k = [self.F / self.N for _ in range(self.N)]
+            print("F_k is",self.F_k)
+
+            ## distances in the x-direction to each foraging site from the subnest location
+            self.x_dists = []
+            for xi in self.x:
+                x_dists = np.minimum(np.abs(self.x_flat - xi), (L+1) - np.abs(self.x_flat - xi))
+                self.x_dists.append(x_dists)
+
+            ## distances in the y-direction to each foraging site from the subnest location
+            self.y_dists = []
+            for yi in self.y:
+                y_dists = np.minimum(np.abs(self.y_flat - yi), (L+1) - np.abs(self.y_flat - yi))
+                self.y_dists.append(y_dists)
+            
+            ## straight line distances to each foraging site from the subnest location
+            self.d = []
+            for i in range(self.N):
+                d = np.sqrt(self.x_dists[i]**2 + self.y_dists[i]**2)
+                self.d.append(d)
+            
+            ## travel times to each foraging site from the subnest location
+            self.T = np.array(self.d, dtype=float) / self.v
+            # print("T:", self.T, type(self.T), self.T.shape)
+            
+            ## Creating matrices for distances and travel times for each subnest
+            self.d_matrix = []
+            self.T_matrix = []
+            for i in range(self.N):
+                d_matrix = self.d[i].reshape((L+1,L+1))
+                T_matrix = self.T[i].reshape((L+1,L+1))
+                self.d_matrix.append(d_matrix)
+                self.T_matrix.append(T_matrix)
+                # print("d_matrix:", d_matrix, type(d_matrix), d_matrix.shape)
+                # print("T_matrix:", T_matrix, type(T_matrix), T_matrix.shape)
+
+            # print("d_matrix:",self.d_matrix, type(self.d_matrix), len(self.d_matrix), len(self.d_matrix[0]))
+            # print("T_matrix:",self.T_matrix, type(self.T_matrix), len(self.T_matrix), len(self.T_matrix[0]))
+            # print("x_dists:",self.x_dists, type(self.x_dists), len(self.x_dists),len(self.x_dists[0]))
+            # print("y_dists:",self.y_dists, type(self.y_dists), len(self.y_dists),len(self.y_dists[0]))
+            # print("dists:", self.d, type(self.d), len(self.d), len(self.d[0]))
+
+
+class ANT:
+    """
+    Imports the information from the COLONY class
+    Adds information:
+       Competition parameters
+       Data storage framework 
+       Functions
+    """
+    def __init__(self,COLONY):
+        self.COLONY = COLONY
+        self.index = COLONY.index
+        self.d_matrix = COLONY.d_matrix
+        self.n = COLONY.n 
+        self.F = COLONY.F
+        self.N = COLONY.N
+        if self.N != 1:
+            self.F_k = COLONY.F_k ## list of length N
+        self.L = COLONY.L 
+        self.x_vals = COLONY.x_vals
+        self.y_vals = COLONY.y_vals
+        self.T_matrix = COLONY.T_matrix
+
+        ## Global parameters
+        self.o = COLONY.o
+        self.b = COLONY.b
+        self.v = COLONY.v
+
+        ## conflict parameters
+        self.a = 0.00
+        self.beta = 1.5
+        self.s = 0.07
+        self.gamma = 0.025
+        self.delta = 0.7
+        self.M = 50 ## value of an ant in seeds
+        self.K = self.a * self.s * self.delta * self.M  ## 0.02 seeds/(min ant^2 m^2), rate at which value M is lost as a result of fights per ant per square meter  
+        self.A = self.a * ((1/self.beta) + (self.s/self.gamma)) ## 0.03/(ant^2 m^2)average time spent quarreling or fighting per foreign ant
+
+        ## Per colony, list of lenth N
+        self.ps = [None] * self.N
+        self.fs = [None] * self.N
+        self.Ws = [None] * self.N
+        self.bad_sites = [None] * self.N
+        self.bad_rating = [None] * self.N
+
+    def Teq(self,d,v):
+        """
+        calculates travel time
+        args:
+            d, distance to site
+            v, speed of an ant
+        returns:
+            float, calculated t
+        """
+        T = d/v
+        return T 
+
+    def feq(self,o,T,b,p):
+        """
+        (Equation 4)
+        calculates number of foragers assigned to a site
+        args:
+            o, float, resource renewal rate
+            T, float, travel time to site
+            b, float, foraging pressure from other agents
+            p, float, number of foragers searching in site 
+        returns:
+            float, calculated f_i
+        """
+        f = (1 + ((o*T)/(b + p))) * p
+        if f.any() < 0:
+            return np.inf
+        else:
+            return f
+
+    def W_eq(self,o,p,b):
+        """
+        (Equation 1)
+        calculates total resource collection rate from a site
+        args:
+            o, float, resource renewal rate
+            p, float, number of foragers searching in site
+            b, float, foraging pressure from other agents
+        returns:
+            float, calculated total resource collection rate from a site
+        """
+        W = o * (p/(b + p))
+
+        return W
+
+    def u_eeq(self,W,f):
+        """
+        calculates maximum individual-level seed collection rate
+        args:
+            W, float, total resource collection rate from a site 
+            f, float, number of foragers assigned to a site
+        returns:
+            float, calculated u_e value
+        """
+        u_e = W/f 
+
+        return u_e
+
+    def dWdp(self,o,p,b):
+        """
+        calculates partial derivative of W with respect to p
+        colony-level strategy
+        args:
+            o, float, resource renewal rate 
+            p, float, number of foragers searching in site
+            b, float, foraging pressure from other agents
+        returns:
+            equation, partial derivative of W
+        """
+        return o * (b/((b + p)**2))
+    
+    def dfdp(self,o,T,b,p):
+        """
+        calculates partial derivate of f with respect to p
+        colony-level strategy
+        args:
+            o, float, resource renewal rate
+            T, float, travel time to site
+            b, float, foraging pressure from other agents
+            p, float, number of foragers searching in site i
+        returns:
+            equation, partial derivate of f
+        """
+        return 1 + (o * T * (b/((b + p)**2)))
+
+    def peq(self,o,u_e,T,b):
+        """
+        (Equation 6)
+        calculates number of foragers searching in a site
+        args:
+            o, float, resource renewal rate
+            u_e, float, maximum seed collection rate for individual-level strategy
+            T, float, travel time to site
+            b, float, foraging pressure from other agents
+        returns:
+            float, calculated peq value
+        """
+        p = o * ((1/u_e) - T) - b
+
+        return p
+
+    def peq_c(self,o,b,u_c,T):
+        """
+        (Equation 5)
+        Colony-level strategy
+        calculates number of foragers searching in a site
+        args:
+            o, float, resource renewal rate
+            b, float, foraging pressure from other agents
+            u_c, float, maximum seed collection rate for the colony-level strategy
+            T, float, travel time to foraging site
+        returns:
+            float, calculated peq_c value
+        """
+        p = (o * b * ((1/u_c) - T))**(1/2) - b
+
+        return p 
+    
+    ## conflict functions
+    def q_eq(self,a,beta,p,ptild):
+        """
+        Conflict
+        Calculates no. of small quarrels at a quasi steady-state
+        args:
+            a, float, rate at which quarrels begin per pair of ants in a square meter
+            beta, float, rate at which quarrels end
+            p, float,  no. of foragers searching in a site
+            ptild, float, no. of foragers in site from other colonies
+        returns:
+            float, no. of small quarrels at a quasi steady-state
+        """
+
+        q = (a/beta) * p * ptild
+
+        return q
+
+    def qbar_eq(self,a,s,gamma,p,ptild):
+        """
+        Conflict
+        Calculates no. of escalated fight at a quasi steady-state
+        args:
+            a, float, rate at which quarrels begin per pair of ants in a square meter 
+            s, flaot, probability of escalation
+            gamma, float, rate at which fights end
+            p, float, no. of foragers searching in site
+            ptild, float, no. of foragers in site from other colonies
+        returns:
+            float, no. of escalaed fights at a quasi steady-state
+        """
+
+        qbar = ((a * s)/gamma) * p * ptild
+
+        return qbar 
+
+    def qdt(self,a,p,ptild,beta,q):
+        """
+        Conflict
+        Differential equation
+        Calculates rate of brief quarrels that do not lead to injury
+        args:
+            a, float, rate at which quarrels begin per pare of ants in a square meter
+            p, float, foragers searching in foraging site
+            ptild, float, foragers from other colonies in foraging site
+            beta, float, rate at which quarrels end
+            q, float, brief quarrels that do not lead to injury
+        return:
+            float, rate of quarrels that do not lead to injury
+        """
+
+        qdt = (a * p * ptild) - (beta * q)
+
+        return qdt
+
+    def qbardt(self,beta,s,q,gamma,qbar):
+        """
+        Conflict
+        Differential equation
+        Calculates rate of escalated fights
+        args:
+            beta, float, rate at which quarrels end
+            s, float, probability of escalation of quarrels
+            q, float, brief quarrels that do not lead to injury
+            gamma, float, rate at which fights end
+            qbar, float, escalated fights
+        returns:
+            float, rate of escalated fights
+        """
+
+        qbardt = (beta * s * q) - (gamma * qbar)
+
+        return qbardt
+
+    def WC_eq(self,o,p,b,K,ptild):
+        """
+        Conflict
+        Calculates net intake at a foraging site
+        args:
+            o, float, resource renewal rate
+            p, float, no. of foragers searching in a site
+            b, float, foraging pressure from other agents
+            K, float, rate at which value of an ant is lost due to fights 
+            ptild, float, no. of foragers in site from other colonies
+        returns:
+            float, total resource collection rate from a site
+        """
+
+        W = (o * (p/(b + p))) - (K * p * ptild)
+
+        return W
+
+    def A_eq(self,a,beta,s,gamma):
+        """
+        Conflict
+        Calculates average time spent quarreling or fighting per foreign ant
+        args:
+            a, float, rate at which quarrel begins per pair of ants in a swuare meter
+            beta, float, rate at which quarrels end
+            s, float, probability of escalation
+            gamma, float, rate at which fights end 
+        returns:
+            float, average time spent quarreling or fighting per foreign ant
+        """
+
+        A = a * ((1/beta) + (s/gamma))
+
+        return A
+
+    def fC_eq(self,o,T,b,p,ptild,A):
+        """
+        Conflict
+        Calculates no. of foragers assigned to a site
+        args:
+            o, float, resource renewal rate
+            T, float, travel time to site
+            b, float, foraging pressure from other agents
+            p, no. of foragers searching in a site
+            ptild, float, no. of foragers in site from other colonies
+            A, float, average time spent quarreling or fighting per foreign ant
+        returns:
+            float, no. of foragers assigned to a site
+        """
+
+        f = (1 + ((o * T)/(b + p + ptild)) + (A * ptild)) * p
+        if f.any() < 0:
+            return np.inf
+        else:
+            return f
+
+    def pCeq_c(self,o,b,ptild,u_c,T,a,K):
+        """
+        Conflict
+        Colony-level strategy 
+        Calculates number of ants foraging in a site
+        args:
+            o, float, resource renewal rate
+            b, float, foraging pressure from other agnets
+            ptild, float, no. of foragers in site from other colonies
+            u_c, float, max colony-wide seed collection rate 
+            T, float, travel time to site
+            a, float, rate at which quarrels begin per pair of ants in a square meter
+            K, float, rate at which value of an ant is lost as a result of fights
+        returns:
+            float, number of ants foraging in site
+        """
+
+        p = ((o * (b + ptild) * ((1/u_c) - T))/(1 + (a + (K/u_c)) * ptild))**(1/2) - (b + ptild)
+
+        return p
+        
+    def pCeq_i(self,o,u_e,T,a,K,b,ptild):
+        """
+        Conflict
+        Individual-level strategy
+        Calculates number of ants foraging in site
+        args:
+            o, float, resource renewal rate
+            u_e, float, max individual-level seed collection rate 
+            T, float, travel time to site
+            a, float, rate at which quarrel begins per pair of ants in a square meter
+            K, float, rate at which value of an ant is lost as a result of fights
+            b, float, foraging pressure from other agents
+            ptild, float, no. of foragers in site from other colonies 
+        returns:
+            float, number of ants foraging in site
+        """
+        p = ((o * ((1/u_e) - T))/(1 + (a + (K/u_e)) * ptild)) - (b + ptild)
+        
+        return float(np.atleast_1d(p)[0]) ## this was a technicality problem 
+
+    def badness(self,u_e,b,ptild,o,T):
+        """
+        Evaluates "badness" of each foraging site using an inequality
+        args:
+            u_e, float, 
+            b, float, foraging pressure from other agents
+            ptild, float, foragers from other colonies in foraging site
+            o, float, resource renewal rate
+            T, float, travel time to foraging site
+        returns:
+            badness, float
+        """
+
+        lhs = 1/u_e
+        rhs = ((b + ptild)/o) + T 
+        return lhs - rhs  
+
+    def sorting_alg_i_C(self, nest_index, L, other_ant=None, bad_rating= None, bad_sites=None):
+        """
+        Competition
+        Uses a matrices of variables in matrix coordinates
+        Algorithm:
+           Non-recursive solver, trims the farthest site if any p < 0 using the "badness" metric
+              1, good site (not been trimmed)
+              0, bad site (has been removed from that colony or subnest's environment)
+           Updated p becomes ptild of next colony
+           Returns updated values of the "good" sites
+           Alternates colonies until all p >= 0
+        """
+
+        L = self.L
+
+        if self.N == 1:
+            """
+            If monodomous, the solver needs to find F (total no. of ants in the colony)
+            """
+            F_target = self.F
+        else:
+            """
+            If polydomous, the solver needs to find F_k (total no. of ants in the subnest)
+            """
+            F_target = self.F_k[nest_index]
+
+
+        ## Local copies of ps and fs per subnest or colony (arrays of dim: (L+1,)), will be saved at end of function
+        ps = np.zeros((L+1,L+1),dtype=float)
+        fs = np.zeros((L+1,L+1),dtype=float)
+        Ws = np.zeros((L+1,L+1),dtype=float)
+
+        # print("ps initial:",np.sum(ps))
+        # print("fs initial:",fs, type(fs), fs.shape, np.sum(fs))
+
+        if bad_sites is None:
+            """
+            If no sites have been removed (initial condition), then every site is equally good! 
+               1, good site
+               0, bad site (clipped)
+            """
+            bad_sites = np.ones((L+1,L+1),dtype=float)
+            # print("bad_sites initial:",bad_sites,type(bad_sites), bad_sites.shape, np.sum(bad_sites))
+        else:
+            """
+            If there are sites that have been removed previously
+            """
+            bad_sites = self.bad_sites[nest_index]
+        
+
+        if bad_rating is None:
+            """
+            If no site has been given a bad rating (initial condition), then all sites are equally good!
+            """
+            bad_rating = np.ones((L+1,L+1),dtype=float)
+            # print("bad_rating initial:",bad_rating, type(bad_rating), len(bad_rating), len(bad_rating[0]), np.sum(bad_rating))
+        else:
+            """
+            If sites have previously received a badness rating (from inequality)
+            """
+            bad_rating = self.bad_rating[nest_index]
+
+        if self.N == 1:
+            """
+            Importing the travel time matrix for monodomous colonies
+            """
+            T = self.T_matrix
+        else:
+            """
+            Importing the travel time matrix for polydomous subnests
+            """
+            T = self.T_matrix[nest_index]
+        # print("T:",T,type(T),T.shape)
+
+
+        if other_ant is None:
+            """
+            First iteration
+            Program starts at single colony optimum 
+               Each colony or subnest pretends it is the only one in the environment = no ptild_i
+            """
+
+            ptild_i = np.zeros((L+1,L+1),dtype=float)
+            # print("ptild_i initial:",ptild_i,type(ptild_i),ptild_i.shape,np.sum(ptild_i))
+
+        else:
+            """
+            If not the first iteration
+            Records the sum of p ants from other colonies --> ptild_i
+            """
+            ptild_i = np.zeros((L+1,L+1), dtype=float)
+            for colony in antcolonies:
+                for subnest_ps in colony.ps:
+                    if subnest_ps is None:
+                        print("Warning: subnest_ps is None!")
+                    else:
+                        ptild_i += np.maximum(subnest_ps, 0)
+            
+            ptild_i -= np.maximum(self.ps[nest_index], 0)
+
+
+        def f_diff_i(u_e): 
+            """
+            Root-solver for u_e
+            Calculates p_i and f_i from guessed u_e value (float or array)
+            Finds the u_e value for n sites that gives desired F or F_k  value 
+            """
+            
+            ## Initially there are no ants
+            f_tot_i = 0
+            
+            
+            for i in range(len(bad_sites)): 
+                for j in range(len(bad_sites[0])):
+                    if bad_sites[i,j] == 1:
+                        """
+                        Goes through every 'good' foraging site for a colony or subnest and calculates p- and f-ants
+                        """
+
+                        p = self.pCeq_i(self.o,u_e,T[i,j],self.a,self.K,self.b,ptild_i[i,j])
+                        f = self.fC_eq(self.o,T[i,j],self.b,p,ptild_i[i,j],self.A)
+
+                        ## sums total f ants
+                        f_tot_i += f
+
+            f_diff_i = f_tot_i - F_target
+            # print("ue:", u_e, "p:",p,"f:",f,"f_diff:",f_diff_i)
+
+            return f_diff_i
+        
+        sol = root_scalar(f_diff_i, x0=1e-5, fprime=None, xtol=1e-12,rtol=1e-10) 
+        # sol = root_scalar(f_diff_i, x0=1e-5, x1=1, xtol=1e-12,rtol=1e-10) ## can possibly use bracket approach if fprime stops working
+        self.u_e = sol.root 
+        # print("u_e is",self.u_e)
+
+        for i in range(len(bad_sites)):
+            for j in range(len(bad_sites[0])):
+                if bad_sites[i,j] == 1:
+                    """
+                    Goes through every 'good' foraging site for a colony or subnest
+                    Calculates p, f, q, and qbar values from previously calculated u_e
+                    """
+
+                    p = self.pCeq_i(self.o,self.u_e,T[i,j],self.a,self.K,self.b,ptild_i[i,j])
+                    f = self.fC_eq(self.o,T[i,j],self.b,p,ptild_i[i,j],self.A)  
+                    W = self.WC_eq(self.o,p,self.b,self.K,ptild_i[i,j])
+
+                    ps[i,j] = p
+                    fs[i,j] = f
+                    Ws[i,j] = W
+
+        # print("ps for good sites:",ps, type(ps), len(ps), np.sum(ps))
+        # print("fs for good sites:",fs, type(fs), len(fs), np.sum(fs))
+        # print("Ws for good sites:",Ws, type(Ws), len(Ws), np.sum(Ws))
+    
+
+        for i in range(len(bad_sites)):
+            for j in range(len(bad_sites[0])):
+                if bad_sites[i,j] == 1:
+                    """
+                    Assigning 'badness' metric to existing good sites; necessary to determine the worst site in this iteration
+                    Previous bad sites have been marked with a 0 and are not 'seen' in this iteration
+                    """
+
+                    bad_rating[i,j] = self.badness(self.u_e,self.b,ptild_i[i,j],self.o,T[i,j])
+            
+        
+        good_mask = (bad_sites == 1) ## a mask of good sites for a colony or subnest
+        
+        if np.any(bad_rating[good_mask] < 0):
+            """
+            If any of the 'good' sites have a bad rating, find the worst one, 
+            and remove it from the 'good' sites
+            """
+
+            worst_index_flat = np.argmin(bad_rating[good_mask])
+
+            good_rows, good_cols = np.where(good_mask)
+            worst_row = good_rows[worst_index_flat]
+            worst_col = good_cols[worst_index_flat]
+
+            ## marking the site as 'bad' and updating the bad_rating and p ants at that foraging site
+            bad_sites[worst_row, worst_col] = 0
+            bad_rating[worst_row, worst_col] = 0
+            ps[worst_row, worst_col] = 0
+
+
+        self.ps[nest_index] = ps
+        self.fs[nest_index] = fs
+        self.Ws[nest_index] = Ws
+        self.bad_rating[nest_index] = bad_rating
+        self.bad_sites[nest_index] = bad_sites
+
+        return self.ps[nest_index], self.fs[nest_index], self.Ws[nest_index], self.bad_rating[nest_index], self.bad_sites[nest_index]
+
+    def sorting_alg_c_C(self, nest_index, L, other_ant=None, bad_rating= None, bad_sites=None):
+        """
+        Competition
+        Uses a matrices of variables in matrix coordinates
+        Algorithm:
+           Non-recursive solver, trims the farthest site if any p < 0 using the "badness" metric
+              1, good site (not been trimmed)
+              0, bad site (has been removed from that colony or subnest's environment)
+           Updated p becomes ptild of next colony
+           Returns updated values of the "good" sites
+           Alternates colonies until all p >= 0
+        """
+
+        L = self.L ## length of torus 
+
+        if self.N == 1:
+            F_target = self.F
+
+        else:
+            F_target = self.F_k[nest_index]
+
+
+        ## local copies of ps and fs per subnest, arrays of dim: (L+1,), will be saved at end of function
+        ps = np.zeros((L+1,L+1),dtype=float)
+        fs = np.zeros((L+1,L+1),dtype=float)
+        Ws = np.zeros((L+1,L+1),dtype=float)
+
+        # print("ps initial:",np.sum(ps))
+        # print("fs initial:",fs, type(fs), fs.shape, np.sum(fs))
+
+        if bad_sites is None:
+            bad_sites = np.ones((L+1,L+1),dtype=float)
+            # print("bad_sites initial:",bad_sites,type(bad_sites), bad_sites.shape, np.sum(bad_sites))
+        else:
+            bad_sites = self.bad_sites[nest_index]
+        
+
+        if bad_rating is None:
+            bad_rating = np.ones((L+1,L+1),dtype=float)
+            # print("bad_rating initial:",bad_rating, type(bad_rating), len(bad_rating), len(bad_rating[0]), np.sum(bad_rating))
+        else:
+            bad_rating = self.bad_rating[nest_index]
+
+        if self.N == 1:
+            T = self.T_matrix
+        else:
+            T = self.T_matrix[nest_index]
+            # T = T.ravel()
+        # print("T:",T,type(T),T.shape)
+
+
+        if other_ant is None:
+            """
+            Starts at single colony optimum
+            """
+
+            ptild_i = np.zeros((L+1,L+1),dtype=float)
+            # print("ptild_i initial:",ptild_i,type(ptild_i),ptild_i.shape,np.sum(ptild_i))
+
+        else:
+            ptild_i = np.zeros((L+1,L+1), dtype=float)
+            for colony in antcolonies:
+                for subnest_ps in colony.ps:
+                    if subnest_ps is None:
+                        print("Warning: subnest_ps is None!")
+                    else:
+                        ptild_i += np.maximum(subnest_ps, 0)
+            
+            ptild_i -= np.maximum(self.ps[nest_index], 0)
+
+        def f_diff_c(u_c): 
+            """
+            Root solver for u_c
+            Calculate p_i and f_i from guessed u_e value (float or array)
+            Finds the u_e value for n sites that gives F = 1890
+            """
+            
+            f_tot_i = 0
+            
+            
+            for i in range(len(bad_sites)): 
+                for j in range(len(bad_sites[0])):
+                    if bad_sites[i,j] == 1:
+                        """
+                        Only calculates using 'good' foraging sites
+                        """
+
+                        p = self.pCeq_c(self.o, self.b, ptild_i[i,j], u_c, T[i,j], self.a, self.K)
+                        f = self.fC_eq(self.o,T[i,j],self.b,p,ptild_i[i,j],self.A)
+
+                        f_tot_i += f
+                
+            f_diff_i = f_tot_i - F_target
+
+            return f_diff_i
+        
+        sol = root_scalar(f_diff_c, x0=1e-5, fprime=None, xtol=1e-12,rtol=1e-10) 
+        # sol = root_scalar(f_diff_i, x0=1e-5, x1=1, xtol=1e-12,rtol=1e-10)
+        self.u_c = sol.root 
+
+
+        for i in range(len(bad_sites)):
+            for j in range(len(bad_sites[0])):
+                if bad_sites[i,j] == 1:
+                    """
+                    Calculating p, f, q, and qbar values from previously calculated u_e
+                    """
+
+                    p = self.pCeq_c(self.o, self.b, ptild_i[i,j], self.u_c, T[i,j], self.a, self.K)
+                    f = self.fC_eq(self.o,T[i,j],self.b,p,ptild_i[i,j],self.A)  
+                    W = self.WC_eq(self.o,p,self.b,self.K,ptild_i[i,j])
+
+                    ps[i,j] = p
+                    fs[i,j] = f
+                    Ws[i,j] = W
+
+        # print("ps for good sites:",ps, type(ps), len(ps), np.sum(ps))
+        # print("fs for good sites:",fs, type(fs), len(fs), np.sum(fs))
+        # print("Ws for good sites:",Ws, type(Ws), len(Ws), np.sum(Ws))
+    
+
+        for i in range(len(bad_sites)):
+            for j in range(len(bad_sites[0])):
+                if bad_sites[i,j] == 1:
+                    """
+                    Assigning 'badness' metric to good sites only; necessary to find the worst site for this iteration
+                    Previously bad sites are already marked bad from last iteration.
+                    """
+
+                    bad_rating[i,j] = self.badness(self.u_c,self.b,ptild_i[i,j],self.o,T[i,j])
+            
+        # print("bad_rating after assigning bad ratings:",bad_rating, type(bad_rating), len(bad_rating), np.sum(bad_rating))
+        
+        good_mask = (bad_sites == 1) ## mask of all 'good' sites
+        
+        if np.any(bad_rating[good_mask] < 0):
+            """
+            If any of the 'good' sites have a bad rating, find the worst one, 
+            and remove it from the 'good' sites
+            """
+
+            worst_index_flat = np.argmin(bad_rating[good_mask])
+
+            good_rows, good_cols = np.where(good_mask)
+            worst_row = good_rows[worst_index_flat]
+            worst_col = good_cols[worst_index_flat]
+
+            ## Marking the worst site with a 0, and updating the bad_rating & ps for that foraging site
+            bad_sites[worst_row, worst_col] = 0
+            bad_rating[worst_row, worst_col] = 0
+            ps[worst_row, worst_col] = 0
+            
+
+        self.ps[nest_index] = ps
+        self.fs[nest_index] = fs
+        self.Ws[nest_index] = Ws
+        self.bad_rating[nest_index] = bad_rating
+        self.bad_sites[nest_index] = bad_sites
+
+        return self.ps[nest_index],self.fs[nest_index],self.Ws[nest_index], self.bad_rating[nest_index],self.bad_sites[nest_index]
+
+""""""
+## Nest coordinates
+nests = [
+    [(-15,15)],
+    [(0,8), (4,-6), (-4,-6)],
+
+]
+
+## Can work for as many monodomous/polydomous sites as you would like
+# nests = [
+#     [(-5,0), (9,0), (2,8)],
+#     [(-3, -28)],
+#     [(-29, -32)],
+#     [(-8,-15)],
+#     [(-28,-12)],
+#     [(14, 9)],
+#     [(26, 26)],
+#     [(4, 27)],
+#     [(13, 15)],
+#     [(-31, 32)],
+#     [(-34, 14)],
+#     [(-13, 4)],
+#     [(-14, 28)],
+#     [(31, -31)],
+#     [(27, -6)],
+#     [(32, 4)],
+#     [(11, -34)],
+#     [(-21, 9)],
+#     [(19, -8)],
+#     [(-8, 10)],
+#     [(-20, -20)],
+#     [(7,-20)],
+#     [(25,-19)]
+
+# ]
+
+L = 70 ## Length of the torus, sent in to COLONY class
+
+## creating a COLONY object, and then a subsequent ANT object 
+colonies = [COLONY(nest_coords, F=1890, L=L, index=i) for i, nest_coords in enumerate(nests)] #
+antcolonies = [ANT(colony) for colony in colonies]
+
+## max iterations as a safety in case the simulation runs away
+max_iters = (L+1)**2
+
+
+
+## === Running the simulation ===
+## === Individual-level strategy === 
+
+def many_sites_i(nests, antcolonies, L, max_iters):
+    """
+    Initialize nested lists that store information for each subnest in each colony
+    args:
+        nests, list, locations of each colony/subnest
+        antcolonies, list, object for each colony (each object includes all subnests)
+        L, int, length of torus
+        max_iters, int, number of times the sorting_alg() will be called
+    returns:
+        ps, fs, bad_rating, bad_sites, counters; lists
+    """
+
+    C = len(nests) ## No. of colonies
+    print("C:", C)
+
+    ## Create lists for each variable to store information
+    counters = [0 for _ in range(C)]
+
+    ps = [[None for _ in x] for x in nests]
+    fs = [[None for _ in x] for x in nests]
+    Ws = [[None for _ in x] for x in nests]
+    bad_rating = [[None for _ in x] for x in nests]
+    bad_sites = [[None for _ in x] for x in nests]
+
+    for c in range(C):
+        """
+        Initial run for each colony
+        Single colony optimum, no competition
+        """
+        for i in range(len(nests[c])):
+            """
+            Calls the sorting_alg() function for each subnest in each colony
+            Adds the calculated value to the previously initizlied lists
+            """
+            ps[c][i], fs[c][i], Ws[c][i], bad_rating[c][i], bad_sites[c][i] = antcolonies[c].sorting_alg_i_C(
+                nest_index=i, L=L, other_ant=None, bad_rating=None, bad_sites=None
+            )
+
+    for _ in range(max_iters):
+        """
+        These subsequent iterations add in competition 
+        Calls sorting_alg() for each subnest in each colony
+        Adds calculated value to the intialized lists
+        """
+
+        for c in range(C):
+            """
+            For each colony, other_ants is all colonies and subnests that are not you
+            """
+            other_ants = [antcolonies[j] for j in range(C) if j != c]
+
+            for i in range(len(nests[c])):
+                """
+                Calls sorting_alg() and uses other_ant to determine ptilds (competition)
+                """
+                ps[c][i], fs[c][i], Ws[c][i], bad_rating[c][i], bad_sites[c][i] = antcolonies[c].sorting_alg_i_C(
+                    nest_index = i, L=L,
+                    other_ant=other_ants, 
+                    bad_rating=bad_rating[c][i], 
+                    bad_sites=bad_sites[c][i])
+
+            counters[c] += 1 ## counts how many iterations it takes to reach equilibrium
+
+        
+        if all(np.all(ps[c][i] >= 0) for c in range(C) for i in range(len(nests[c]))):
+            """
+            If all p > 0 for all colonies and subnests, end simulation
+            """
+            print("Colonies converged")
+            return ps, fs, Ws, bad_rating, bad_sites, counters
+                  
+    print("Did not converge within max iterations") ## just in case the simulation does not converge
+
+    return ps, fs, Ws, bad_rating, bad_sites, counters 
+
+ps_i, fs_i, Ws_i, bad_rating_i, bad_sites_i, counters_i = many_sites_i(
+    nests = nests, antcolonies = antcolonies, L = L, max_iters = max_iters)
+
+exit()
+
+## === Colony-level strategy ===
+
+def many_sites_c(nests, antcolonies, L, max_iters):
+    """
+    Initialize nested lists that store information for each subnest in each colony
+    args:
+        nests, list, locations of each colony/subnest
+        antcolonies, list, object for each colony (each object includes all subnests)
+        L, int, length of torus
+        max_iters, int, number of times the sorting_alg() will be called
+    returns:
+        ps, fs, bad_rating, bad_sites, counters; lists
+    """
+
+    C = len(nests)
+    print("C:", C)
+
+    ## Create lists to store information for each variable
+    counters = [0 for _ in range(C)]
+
+    ps = [[None for _ in x] for x in nests]
+    fs = [[None for _ in x] for x in nests]
+    Ws = [[None for _ in x] for x in nests]
+    bad_rating = [[None for _ in x] for x in nests]
+    bad_sites = [[None for _ in x] for x in nests]
+
+    for c in range(C):
+        """
+        Initial run, no competition
+        Calls soritng_alg() for each subnest or colony
+        Adds the calculated value to the initialized lists
+        """
+        for i in range(len(nests[c])):
+            ps[c][i], fs[c][i], Ws[c][i], bad_rating[c][i], bad_sites[c][i] = antcolonies[c].sorting_alg_c_C(
+                nest_index=i, L=L, other_ant=None, bad_rating=None, bad_sites=None
+            )
+
+
+    for _ in range(max_iters):
+        """
+        With competition
+        Calls sorting_alg() for each subnest in each colony
+        Adds calculated value to the intialized lists
+        """
+
+        for c in range(C):
+
+            other_ants = [antcolonies[j] for j in range(C) if j != c]
+
+            for i in range(len(nests[c])):
+                ps[c][i], fs[c][i], Ws[c][i], bad_rating[c][i], bad_sites[c][i] = antcolonies[c].sorting_alg_c_C(
+                    nest_index = i, L=L,
+                    other_ant=other_ants, 
+                    bad_rating=bad_rating[c][i], 
+                    bad_sites=bad_sites[c][i])
+
+            counters[c] += 1
+        
+        if all(np.all(ps[c][i] >= 0) for c in range(C) for i in range(len(nests[c]))):
+            print("Colonies converged")
+            return ps, fs, Ws, bad_rating, bad_sites, counters
+                
+      
+    print("Did not converge within max iterations")
+    return ps, fs, Ws, bad_rating, bad_sites, counters 
+
+ps_c, fs_c, Ws_c, bad_rating_c, bad_sites_c, counters_ = many_sites_c(
+    nests = nests, antcolonies = antcolonies, L = L, max_iters = max_iters)
+
+exit()
+
+
+
+## === Graphs ===
+## === 2D Contour Plot all colonies ===
+tick_positions = np.arange(0, L+1, 5)
+tick_labels = np.arange(-L//2, L//2 + 1, 5)
+x = np.arange(-L//2, L//2 + 1, 5)
+y = np.arange(-L//2, L//2 + 1, 5)
+X,Y = np.meshgrid(x, y)
+
+plt.figure(figsize=(6,6))
+plt.title("Contour Plots-- Blue = polydomous, Red = monodomous")
+plt.xlabel("x-coordinates")
+plt.ylabel("y-coordinates")
+
+tick_labels = np.arange(-L//2, L//2 + 1, 5)
+x = np.arange(-L//2, L//2 + 1)
+y = np.arange(-L//2, L//2 + 1)
+X,Y = np.meshgrid(x, y)
+
+for i, colony in enumerate(nests):
+    if len(colony) > 1:
+        for j in range(len(colony)):
+            Z = antcolonies[i].fs[j]
+            plt.contour(X,Y,Z,  levels=[float(0.1)],  colors='#648fff', linewidths=2, zorder=3)
+    
+    else:
+        Z = antcolonies[i].fs[0]
+        plt.contour(X, Y, Z, levels=[float(0.1)], colors='#dc267f', linewidths=1, zorder=2)
+      
+    for (nx, ny) in colony:
+        if len(colony) > 1:
+            plt.scatter(nx, ny, marker='x', color='#648fff', s=50, linewidths=2, zorder=10) 
+
+        else:
+            plt.scatter(nx, ny, marker='x', color='#dc267f', s=50,  linewidths=2, zorder=15)
+
+plt.xticks(tick_labels)
+plt.yticks(tick_labels)
+plt.gca().set_aspect('equal')
+plt.show()
+
+
+
+## === 2D Color Plot both colonies === 
+## Can make this into a for loop to plot, but be aware of opacity issues
+tick_positions = np.arange(0, L+1, 5)
+tick_labels = np.arange(-L//2, L//2 + 1, 5)
+
+plt.figure()
+plt.title('Density Plot')
+
+plt.imshow(antcolonies[0].fs[0], cmap='Reds', origin='lower', alpha=0.3)
+plt.imshow(antcolonies[1].fs[0], cmap='Blues', origin='lower', alpha=0.3)
+plt.imshow(antcolonies[1].ps[1], cmap='Blues', origin='lower', alpha=0.3)
+plt.imshow(antcolonies[1].ps[2], cmap='Blues', origin='lower', alpha=0.3)
+plt.xticks(tick_positions, tick_labels)
+plt.yticks(tick_positions, tick_labels)
+plt.colorbar(label="Foraging Ant Density (green = colony 0, blue = colony 1)")
+plt.show()
+
